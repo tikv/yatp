@@ -6,6 +6,10 @@ on:
   pull_request:
     branches:
       - master
+
+permissions:
+  contents: read
+
 jobs:
   format-clippy:
     name: Format & Clippy
@@ -15,13 +19,11 @@ jobs:
       RUSTFLAGS: "-D warnings"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: stable
-          override: true
-          components: rustfmt, clippy
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update --override
       - name: Format and clippy
         continue-on-error: true
         run: |
@@ -46,12 +48,11 @@ jobs:
       RUSTFLAGS: "-D warnings"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: ${{ matrix.rust_version }}
-          override: true
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install ${{ matrix.rust_version }} --profile minimal --no-self-update --override
       - name: Test
         run: cargo test --all -- --nocapture
   all-features-test:
@@ -73,12 +74,11 @@ jobs:
       RUSTFLAGS: "-D warnings"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: ${{ matrix.rust_version }}
-          override: true
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install ${{ matrix.rust_version }} --profile minimal --no-self-update --override
       - name: Test with --all-features
         run: cargo test --all --all-features -- --nocapture
   sanitizer:
@@ -90,12 +90,10 @@ jobs:
       RUSTFLAGS: "-D warnings -Z sanitizer=address"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: nightly
-          override: true
-          components: rust-src
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update --override
       - name: Run address sanitizer on tests
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --all --all-features -- --nocapture
