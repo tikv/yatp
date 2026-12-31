@@ -6,6 +6,10 @@ on:
   pull_request:
     branches:
       - master
+
+permissions:
+  contents: read
+
 jobs:
   default-benchmark:
     name: default-benchmark-${{ matrix.os }}-${{ matrix.rust_version }}
@@ -26,12 +30,11 @@ jobs:
       RUSTFLAGS: "-D warnings"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: ${{ matrix.rust_version }}
-          override: true
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install ${{ matrix.rust_version }} --profile minimal --no-self-update --override
       - name: Bench
         run: cargo bench --all -- --test
   all-features-benchmark:
@@ -53,12 +56,11 @@ jobs:
       RUSTFLAGS: "-D warnings"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: ${{ matrix.rust_version }}
-          override: true
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install ${{ matrix.rust_version }} --profile minimal --no-self-update --override
       - name: Bench with --all-features
         run: cargo bench --all --all-features -- --test
   sanitizer:
@@ -70,12 +72,10 @@ jobs:
       RUSTFLAGS: "-D warnings -Z sanitizer=address"
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
-      - name: Install toolchain
-        uses: actions-rs/toolchain@v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          toolchain: nightly
-          override: true
-          components: rust-src
+          persist-credentials: false
+      - name: Install toolchain
+        run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update --override
       - name: Run address sanitizer on benchmarks
         run: cargo bench yatp -Zbuild-std --target x86_64-unknown-linux-gnu --all --all-features -- --test
