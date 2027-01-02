@@ -424,6 +424,7 @@ mod tests {
         queue: Arc<ScriptedQueue<callback::TaskCell>>,
         done_rx: mpsc::Receiver<Instant>,
     ) -> Instant {
+        let _lock = lock_failpoint_tests();
         let (remote, _pause_rx, metrics, handle) = build_custom_worker(queue);
         let executed_value = done_rx
             .recv_timeout(MAX_DELAYED_TASK_LAG + Duration::from_secs(1))
@@ -1160,6 +1161,7 @@ mod tests {
     fn check_worker_runs_delayed_task_without_new_insert(
         scenario: DelayedQueueScenario,
     ) -> (Instant, Instant) {
+        let _lock = lock_failpoint_tests();
         let queue = Arc::new(DeadlineQueue::new(vec![LATER_RETRY_OFFSET]));
         let (done_tx, done_rx) = mpsc::channel();
         queue.push(callback_task(move |_: &mut callback::Handle<'_>| {
