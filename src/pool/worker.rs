@@ -1082,6 +1082,42 @@ mod tests {
 
     #[cfg_attr(not(feature = "failpoints"), ignore)]
     #[test]
+    fn test_scaled_down_worker_hands_off_its_wakeup() {
+        // A push wakes worker 2, which is scaled down before it runs again. It
+        // must not pop the task, so it has to wake worker 1 for it.
+        let _lock = lock_failpoint_tests();
+        let _guard = fail::FailScenario::setup();
+        let (sleep_rx, _) = configure_counting_failpoint("worker-pop-or-sleep-before-sleep", 0);
+        let (woken_rx, release_tx) = configure_blocking_failpoint("worker-pop-or-sleep-after-park");
+        let (remote, mut locals) = build_spawn(QueueType::SingleLevel, two_thread_config());
+        // The worker that parks first is woken first.
+        let mut workers = Vec::new();
+        for parked in 1..=2 {
+            workers.push(start_custom_worker(locals.pop().unwrap()));
+            let count = sleep_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(count, parked);
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let (done_tx, done_rx) = mpsc::channel();
+        remote.spawn(move |_: &mut callback::Handle<'_>| {
+            done_tx.send(()).unwrap();
+        });
+        woken_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        remote.scale_workers(1);
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        remote.stop();
+        // Worker 2 first, then worker 1.
+        for ((_, metrics, handle), handled) in workers.into_iter().zip([0, 1]) {
+            handle.join().unwrap();
+            assert_eq!(metrics.lock().unwrap().handle, handled);
+        }
+    }
+
+    #[cfg_attr(not(feature = "failpoints"), ignore)]
+    #[test]
     fn test_worker_wakes_when_task_inserted_before_park() {
         // The task is inserted after the worker decides to sleep, but before it
         // calls parking_lot_core::park. The validate callback should pop the
