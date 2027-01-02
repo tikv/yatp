@@ -424,7 +424,6 @@ mod tests {
         queue: Arc<ScriptedQueue<callback::TaskCell>>,
         done_rx: mpsc::Receiver<Instant>,
     ) -> Instant {
-        let _lock = lock_failpoint_tests();
         let (remote, _pause_rx, metrics, handle) = build_custom_worker(queue);
         let executed_value = done_rx
             .recv_timeout(MAX_DELAYED_TASK_LAG + Duration::from_secs(1))
@@ -755,6 +754,7 @@ mod tests {
 
     #[test]
     fn test_worker_retries_immediately_when_retry_time_has_passed() {
+        let _lock = lock_failpoint_tests();
         // A custom queue may report a stale retry time. The worker should not
         // block for such a Pending result; it should retry immediately and run
         // the task once the queue reports it as Ready.
@@ -775,6 +775,7 @@ mod tests {
 
     #[test]
     fn test_worker_uses_last_spin_retry_when_it_gets_shorter() {
+        let _lock = lock_failpoint_tests();
         // The spin loop should pass its last observed retry time into
         // pop_or_sleep. If the last observation gets shorter, the worker should
         // wake at the shorter deadline instead of an older longer one.
@@ -801,6 +802,7 @@ mod tests {
 
     #[test]
     fn test_worker_uses_last_spin_retry_when_it_gets_longer() {
+        let _lock = lock_failpoint_tests();
         // Conversely, if the last spin observation gets longer, the worker
         // should not keep a stale shorter retry time.
         let earlier_retry_at = Instant::now() + Duration::from_millis(20);
