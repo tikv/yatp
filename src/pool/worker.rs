@@ -459,6 +459,13 @@ mod tests {
         (remote, pause_rx, metrics, handle)
     }
 
+    const CUSTOM_WORKER: &str = "custom-worker";
+
+    /// Failpoints belong to the process, so workers of other tests reach them too.
+    fn on_custom_worker() -> bool {
+        thread::current().name() == Some(CUSTOM_WORKER)
+    }
+
     fn start_custom_worker(
         local: Local<callback::TaskCell>,
     ) -> (mpsc::Receiver<()>, Arc<Mutex<Metrics>>, JoinHandle<()>) {
@@ -470,7 +477,10 @@ mod tests {
             tx: pause_tx,
         };
         let worker = WorkerThread::new(local, runner);
-        let handle = thread::spawn(move || worker.run());
+        let handle = thread::Builder::new()
+            .name(CUSTOM_WORKER.to_owned())
+            .spawn(move || worker.run())
+            .unwrap();
 
         (pause_rx, metrics, handle)
     }
@@ -524,7 +534,7 @@ mod tests {
         let release_rx = Arc::new(Mutex::new(Some(release_rx)));
         let fired = Arc::new(AtomicBool::new(false));
         fail::cfg_callback(name, move || {
-            if fired.swap(true, Ordering::SeqCst) {
+            if !on_custom_worker() || fired.swap(true, Ordering::SeqCst) {
                 return;
             }
             if let Ok(mut entered_tx) = entered_tx.lock() {
@@ -553,6 +563,9 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
 
         fail::cfg_callback(name, move || {
+            if !on_custom_worker() {
+                return;
+            }
             let current = count.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = entered_tx.send(current);
             if current <= blocked_count {
