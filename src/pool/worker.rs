@@ -459,6 +459,13 @@ mod tests {
         (remote, pause_rx, metrics, handle)
     }
 
+    const CUSTOM_WORKER: &str = "custom-worker";
+
+    /// Failpoints belong to the process, so workers of other tests reach them too.
+    fn on_custom_worker() -> bool {
+        thread::current().name() == Some(CUSTOM_WORKER)
+    }
+
     fn start_custom_worker(
         local: Local<callback::TaskCell>,
     ) -> (mpsc::Receiver<()>, Arc<Mutex<Metrics>>, JoinHandle<()>) {
@@ -470,7 +477,10 @@ mod tests {
             tx: pause_tx,
         };
         let worker = WorkerThread::new(local, runner);
-        let handle = thread::spawn(move || worker.run());
+        let handle = thread::Builder::new()
+            .name(CUSTOM_WORKER.to_owned())
+            .spawn(move || worker.run())
+            .unwrap();
 
         (pause_rx, metrics, handle)
     }
@@ -524,7 +534,7 @@ mod tests {
         let release_rx = Arc::new(Mutex::new(Some(release_rx)));
         let fired = Arc::new(AtomicBool::new(false));
         fail::cfg_callback(name, move || {
-            if fired.swap(true, Ordering::SeqCst) {
+            if !on_custom_worker() || fired.swap(true, Ordering::SeqCst) {
                 return;
             }
             if let Ok(mut entered_tx) = entered_tx.lock() {
@@ -553,6 +563,9 @@ mod tests {
         let count = Arc::new(AtomicUsize::new(0));
 
         fail::cfg_callback(name, move || {
+            if !on_custom_worker() {
+                return;
+            }
             let current = count.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = entered_tx.send(current);
             if current <= blocked_count {
@@ -741,6 +754,7 @@ mod tests {
 
     #[test]
     fn test_worker_retries_immediately_when_retry_time_has_passed() {
+        let _lock = lock_failpoint_tests();
         // A custom queue may report a stale retry time. The worker should not
         // block for such a Pending result; it should retry immediately and run
         // the task once the queue reports it as Ready.
@@ -761,6 +775,7 @@ mod tests {
 
     #[test]
     fn test_worker_uses_last_spin_retry_when_it_gets_shorter() {
+        let _lock = lock_failpoint_tests();
         // The spin loop should pass its last observed retry time into
         // pop_or_sleep. If the last observation gets shorter, the worker should
         // wake at the shorter deadline instead of an older longer one.
@@ -787,6 +802,7 @@ mod tests {
 
     #[test]
     fn test_worker_uses_last_spin_retry_when_it_gets_longer() {
+        let _lock = lock_failpoint_tests();
         // Conversely, if the last spin observation gets longer, the worker
         // should not keep a stale shorter retry time.
         let earlier_retry_at = Instant::now() + Duration::from_millis(20);
@@ -1082,6 +1098,42 @@ mod tests {
 
     #[cfg_attr(not(feature = "failpoints"), ignore)]
     #[test]
+    fn test_scaled_down_worker_hands_off_its_wakeup() {
+        // A push wakes worker 2, which is scaled down before it runs again. It
+        // must not pop the task, so it has to wake worker 1 for it.
+        let _lock = lock_failpoint_tests();
+        let _guard = fail::FailScenario::setup();
+        let (sleep_rx, _) = configure_counting_failpoint("worker-pop-or-sleep-before-sleep", 0);
+        let (woken_rx, release_tx) = configure_blocking_failpoint("worker-pop-or-sleep-after-park");
+        let (remote, mut locals) = build_spawn(QueueType::SingleLevel, two_thread_config());
+        // The worker that parks first is woken first.
+        let mut workers = Vec::new();
+        for parked in 1..=2 {
+            workers.push(start_custom_worker(locals.pop().unwrap()));
+            let count = sleep_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(count, parked);
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let (done_tx, done_rx) = mpsc::channel();
+        remote.spawn(move |_: &mut callback::Handle<'_>| {
+            done_tx.send(()).unwrap();
+        });
+        woken_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        remote.scale_workers(1);
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        remote.stop();
+        // Worker 2 first, then worker 1.
+        for ((_, metrics, handle), handled) in workers.into_iter().zip([0, 1]) {
+            handle.join().unwrap();
+            assert_eq!(metrics.lock().unwrap().handle, handled);
+        }
+    }
+
+    #[cfg_attr(not(feature = "failpoints"), ignore)]
+    #[test]
     fn test_worker_wakes_when_task_inserted_before_park() {
         // The task is inserted after the worker decides to sleep, but before it
         // calls parking_lot_core::park. The validate callback should pop the
@@ -1111,6 +1163,7 @@ mod tests {
     fn check_worker_runs_delayed_task_without_new_insert(
         scenario: DelayedQueueScenario,
     ) -> (Instant, Instant) {
+        let _lock = lock_failpoint_tests();
         let queue = Arc::new(DeadlineQueue::new(vec![LATER_RETRY_OFFSET]));
         let (done_tx, done_rx) = mpsc::channel();
         queue.push(callback_task(move |_: &mut callback::Handle<'_>| {

@@ -466,6 +466,7 @@ impl<T: TaskCell + Send> Local<T> {
                     timeout,
                 )
             };
+            fail_point!("worker-pop-or-sleep-after-park");
 
             // The worker is running again after park returns, whether it slept,
             // timed out, was unparked, or aborted the park from validate. Rejoin
@@ -503,11 +504,14 @@ impl<T: TaskCell + Send> Local<T> {
                 continue;
             }
 
-            if matches!(park_result, ParkResult::TimedOut) && self.is_scaled_down_worker() {
-                // This worker carried the pending retry timeout, but it is no
-                // longer allowed to pop tasks after scale-down. Wake a core
-                // worker to re-check the queue and install its own timeout (or
-                // run ready work), then park this worker without a deadline.
+            if matches!(park_result, ParkResult::TimedOut | ParkResult::Unparked(_))
+                && self.is_scaled_down_worker()
+            {
+                // This worker carried the pending retry timeout, or a push woke
+                // it for a task, but it is no longer allowed to pop tasks after
+                // scale-down. Wake a core worker to re-check the queue and
+                // install its own timeout (or run ready work), then park this
+                // worker without a deadline.
                 self.core.wake_one_core_worker(id);
                 timeout = None;
                 continue;
