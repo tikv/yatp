@@ -4,7 +4,10 @@ use crate::pool::*;
 use crate::task::callback::Handle;
 use futures_timer::Delay;
 use rand::seq::SliceRandom;
-use std::sync::mpsc;
+use std::future::poll_fn;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
+use std::task::{Poll, Waker};
 use std::thread;
 use std::time::*;
 
@@ -451,5 +454,72 @@ fn test_scale_down_while_worker_busy_hands_off() {
             i
         );
     }
+    pool.shutdown();
+}
+
+#[test]
+fn test_wake_before_repoll_is_not_lost() {
+    // A future wakes itself, so it is polled again at once, while another thread
+    // makes it ready and wakes it too. That thread may find the task still
+    // `NOTIFIED` and leave it alone. Then the new poll has to see that the
+    // future is ready, otherwise nobody wakes the task again.
+    const ROUNDS: usize = 200_000;
+    let pool = Builder::new("test_wake_before_repoll")
+        .max_thread_count(1)
+        .build_future_pool();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let ready = Arc::new(AtomicUsize::new(0));
+    let (waker_tx, waker_rx) = mpsc::channel::<Waker>();
+    let (done_tx, done_rx) = mpsc::channel();
+
+    let (ask, is_ready) = (asked.clone(), ready.clone());
+    pool.spawn(async move {
+        let mut round = 0;
+        let mut waiting = false;
+        poll_fn(|cx| {
+            if round == 0 {
+                waker_tx.send(cx.waker().clone()).unwrap();
+                round = 1;
+            }
+            // Nothing but a load before `Pending`: no other barrier hides a lost wakeup.
+            if waiting {
+                if is_ready.load(Ordering::Acquire) != round {
+                    return Poll::Pending;
+                }
+                if round == ROUNDS {
+                    return Poll::Ready(());
+                }
+                round += 1;
+            }
+            waiting = true;
+            ask.store(round, Ordering::Release);
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await;
+        done_tx.send(()).unwrap();
+    });
+
+    let waker = waker_rx.recv().unwrap();
+    for round in 1..=ROUNDS {
+        let start = Instant::now();
+        while asked.load(Ordering::Acquire) != round {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the wakeup of round {} is lost",
+                round - 1
+            );
+            std::hint::spin_loop();
+        }
+        // Meet the next poll at another moment in each round.
+        for _ in 0..round % 64 {
+            std::hint::spin_loop();
+        }
+        ready.store(round, Ordering::Release);
+        waker.wake_by_ref();
+    }
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the last wakeup is lost");
     pool.shutdown();
 }

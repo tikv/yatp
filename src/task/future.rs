@@ -267,6 +267,18 @@ unsafe fn wake_impl(task: Cow<'_, TaskCell>) {
                     Err(cur) => status = cur,
                 }
             }
+            NOTIFIED => {
+                // The task is going to be polled, but that poll must see what was written before
+                // this wakeup. So write the status anyway, for the runner's swap to read. If the
+                // swap comes first, this fails with `POLLING` and the task is notified again.
+                match task
+                    .status()
+                    .compare_exchange_weak(NOTIFIED, NOTIFIED, AcqRel, Acquire)
+                {
+                    Ok(_) => break,
+                    Err(cur) => status = cur,
+                }
+            }
             _ => break,
         }
     }
@@ -390,7 +402,9 @@ impl crate::pool::Runner for Runner {
             let mut cx = waker_ref.to_context();
             let mut repoll_times = 0;
             loop {
-                task_cell.status().store(POLLING, Release);
+                // Not a plain store: this has to read what the last waker wrote, so that the poll
+                // sees all that happened before that wakeup. See `wake_impl`.
+                task_cell.status().swap(POLLING, AcqRel);
                 if task_cell.poll(&mut cx).is_ready() {
                     task_cell.status().store(COMPLETED, Release);
                     return true;
